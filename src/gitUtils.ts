@@ -76,6 +76,8 @@ export const cloneAndCacheRepo = async (task: Task, backportBranch: string, toke
 
 		// fetch upstream version of the branch - well we need to fetch all because we do not know where the commits are located we need to cherry-pick
 		await git.fetch(['-p', '--all'])
+		// Commits of fork pull requests and deleted branches are only kept here
+		await git.fetch(['origin', `pull/${task.prNumber}/head`])
 
 		// make sure the branch doesn't already exist
 		try {
@@ -109,7 +111,8 @@ export const cherryPickCommits = async (task: Task, repoRoot: string): Promise<C
 			continue
 		} catch (e) {
 			conflicts = true
-			await git.raw(['cherry-pick', '--abort'])
+			// Nothing to abort if the cherry-pick could not start, report why
+			await git.raw(['cherry-pick', '--abort']).catch(() => { throw e })
 			error(task, `Could not cherry pick commit ${commit.slice(0, 8)}: ${e.message}`)
 		}
 

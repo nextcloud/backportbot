@@ -61,6 +61,18 @@ describe('cherryPickCommits', () => {
 		const amended = await git.raw(['log', '-1', '--format=%B'])
 		expect(amended.trim()).toBe(`${message}\n\n[skip ci]`)
 	})
+
+	test('reports why a commit could not be picked, not the failed abort', async () => {
+		const git = simpleGit(repoRoot)
+		await git.init()
+		await git.addConfig('user.name', 'Test')
+		await git.addConfig('user.email', 'test@example.com')
+		await git.addConfig('commit.gpgsign', 'false')
+		await git.commit('init', ['--allow-empty'])
+
+		const task = { commits: ['1da5c3e0aca402cb18f9894503c0a39e102285c4'] } as Task
+		await expect(cherryPickCommits(task, repoRoot)).rejects.toThrow('bad object')
+	})
 })
 
 describe('installation token', () => {

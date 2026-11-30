@@ -1,4 +1,5 @@
 import { Octokit } from '@octokit/rest'
+import { info, warn } from 'node:console'
 import { getApp } from './appUtils'
 import { AuthResponse, COMMAND_PREFIX, PRChanges, Task } from './constants'
 import { IssueComment, Milestone } from '@octokit/webhooks-types'
@@ -64,10 +65,63 @@ export const getCommitsForPR = async (octokit: Octokit, owner: string, repo: str
 	if (commits.length >= MAX_PR_COMMITS) {
 		throw new Error(`Pull request has ${MAX_PR_COMMITS} commits or more, GitHub does not list them all`)
 	}
-	return commits
-		// Filter out merge commits
-		.filter(commit => (commit.parents || []).length <= 1)
-		.map(commit => commit.sha)
+	// Filter out merge commits
+	const prCommits = commits.filter(commit => (commit.parents || []).length <= 1)
+
+	const { data: pull } = await octokit.rest.pulls.get({ owner, repo, pull_number: pr })
+	if (!pull.merged_at || !pull.merge_commit_sha) {
+		return prCommits.map(commit => commit.sha)
+	}
+	return getLandedCommits(octokit, owner, repo, pr, pull.merge_commit_sha, prCommits)
+}
+
+const firstLine = (message: string) => message.split('\n')[0].trim()
+const sortedSubjects = (commits: { commit: { message: string } }[]) => commits.map(commit => firstLine(commit.commit.message)).sort()
+
+/**
+ * Squash and rebase merges create new commits on the base branch.
+ * The original commits are based on an older base branch and can
+ * conflict where the landed ones don't. Use the landed commits when
+ * the merge method is certain, else keep the original commits.
+ */
+const getLandedCommits = async (octokit: Octokit, owner: string, repo: string, pr: number, mergeSha: string, prCommits: { sha: string, commit: { message: string } }[]): Promise<string[]> => {
+	const { data: mergeCommit } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: mergeSha })
+	if (mergeCommit.parents.length > 1) {
+		info(`├ PR #${pr} was merged with a merge commit, using its commits`)
+		return prCommits.map(commit => commit.sha)
+	}
+	if (prCommits.length <= 1) {
+		info(`├ PR #${pr} landed as ${mergeSha.slice(0, 8)}`)
+		return [mergeSha]
+	}
+
+	// Rebase merge: the last commits of the base branch carry the same subjects
+	let listed = 0
+	const landed = await octokit.paginate(
+		octokit.rest.repos.listCommits,
+		{ owner, repo, sha: mergeSha, per_page: Math.min(prCommits.length, 100) },
+		(response, done) => {
+			listed += response.data.length
+			if (listed >= prCommits.length) {
+				done()
+			}
+			return response.data
+		},
+	)
+	const rebased = landed.slice(0, prCommits.length).reverse()
+	if (sortedSubjects(rebased).join('\n') === sortedSubjects(prCommits).join('\n')) {
+		info(`├ PR #${pr} was rebase merged, using the rebased commits`)
+		return rebased.map(commit => commit.sha)
+	}
+
+	// Squash merge: GitHub adds the pull request number to the subject
+	if (firstLine(mergeCommit.message).endsWith(`(#${pr})`)) {
+		info(`├ PR #${pr} was squash merged, using ${mergeSha.slice(0, 8)}`)
+		return [mergeSha]
+	}
+
+	warn(`├ PR #${pr} merge method unknown, using its original commits`)
+	return prCommits.map(commit => commit.sha)
 }
 
 export const addReaction = async (octokit: Octokit, task: Task, reaction: Reaction): Promise<void> => {
