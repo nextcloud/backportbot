@@ -90,3 +90,52 @@ describe('Pull requests GitHub cannot fully list', () => {
 		await expect(getCommitsForPR(pagedOctokit(commits), 'nextcloud', 'server', 1)).rejects.toThrow('250 commits or more')
 	})
 })
+
+describe('Commits of a merged pull request', () => {
+	const commit = (sha: string, message: string, parents = 1) => ({ sha, commit: { message }, parents: Array.from({ length: parents }, () => ({})) })
+	const prCommits = [commit('a1', 'fix: first'), commit('a2', 'fix: second')]
+
+	// Answers the pull request, its commits, the merge commit and the base branch history
+	const mergedOctokit = (mergeSha: string | null, mergeParents: number, baseHistory: ReturnType<typeof commit>[], mergeMessage = baseHistory[0]?.commit.message ?? '') => new Octokit({
+		request: {
+			fetch: async (url: string) => {
+				const { pathname } = new URL(url)
+				const body = pathname.endsWith('/pulls/1/commits') ? prCommits
+					: pathname.endsWith('/pulls/1') ? { merged_at: mergeSha ? '2026-11-30T00:00:00Z' : null, merge_commit_sha: mergeSha }
+						: pathname.includes('/git/commits/') ? { sha: mergeSha, message: mergeMessage, parents: Array.from({ length: mergeParents }, () => ({})) }
+							: baseHistory
+				return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+			},
+		},
+	})
+
+	test('squash merge backports the squashed commit', async () => {
+		const octokit = mergedOctokit('s1', 1, [commit('s1', 'fix: both (#1)'), commit('m0', 'chore: older')])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['s1'])
+	})
+
+	test('rebase merge backports the rebased commits in order', async () => {
+		const octokit = mergedOctokit('r2', 1, [commit('r2', 'fix: second'), commit('r1', 'fix: first'), commit('m0', 'chore: older')])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['r1', 'r2'])
+	})
+
+	test('rebase merge is found whatever order GitHub lists the pull request commits in', async () => {
+		const octokit = mergedOctokit('r2', 1, [commit('r2', 'fix: first'), commit('r1', 'fix: second'), commit('m0', 'chore: older')])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['r1', 'r2'])
+	})
+
+	test('unknown merge method backports the original commits instead of guessing', async () => {
+		const octokit = mergedOctokit('x1', 1, [commit('x1', 'fix: reworded'), commit('m0', 'chore: older')])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['a1', 'a2'])
+	})
+
+	test('merge commit backports the original commits', async () => {
+		const octokit = mergedOctokit('mc', 2, [])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['a1', 'a2'])
+	})
+
+	test('open pull request backports the original commits', async () => {
+		const octokit = mergedOctokit(null, 1, [])
+		expect(await getCommitsForPR(octokit, 'nextcloud', 'server', 1)).toEqual(['a1', 'a2'])
+	})
+})
