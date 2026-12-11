@@ -13,6 +13,10 @@ Only repository collaborators and prior contributors can request a backport.
 - `/backport! to <branch>`: Immediately backport all non-merge commits, without waiting for the pull request to be merged.
 - `/backport! <commit> [<commit> ...] to <branch>`: Immediately backport the specified commit(s).
 
+Several stable branches can be targeted at once with a range, highest version first: `/backport to stable35-28`
+backports to `stable35`, `stable34`, …, `stable28`, newest first. One backport pull request is opened per branch, one branch after the other.
+The bot stops at the first backport that fails or has conflicts, and lists the skipped branches in a comment.
+
 ### Examples
 
 1. `/backport to stable28`: Backport all non-merge commits from the PR to the `stable28` branch.
@@ -20,6 +24,7 @@ Only repository collaborators and prior contributors can request a backport.
 3. `/backport abc456def 123456789 to stable28`: Backport both specified commits (`abc456def` and `123456789`) to the `stable28` branch.
 4. `/backport! to stable28`: Immediately backport all non-merge commits from the PR to `stable28`.
 5. `/backport! abc456def to stable28`: Immediately backport the specified commit (`abc456def`) to `stable28`.
+6. `/backport to stable35-28`: Backport to every branch from `stable35` down to `stable28`.
 
 ## How it Works
 
