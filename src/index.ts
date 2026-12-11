@@ -3,9 +3,9 @@ import { createServer } from 'http'
 import { info, error, warn } from 'node:console'
 import { Octokit } from '@octokit/rest'
 
-import { addToQueue } from './queue.js'
+import { addChainToQueue } from './queue.js'
 import { ALLOWED_ORGS, CACHE_DIRNAME, COMMAND_PREFIX, LABEL_BACKPORT, PRIVATE_KEY_PATH, ROOT_DIR, SERVE_HOST, SERVE_PORT, TO_SEPARATOR, Task, WEBHOOK_SECRET, WORK_DIRNAME } from './constants.js'
-import { extractBranchFromPayload, extractCommitsFromPayload, isFriendly } from './payloadUtils.js'
+import { extractBranchesFromPayload, extractCommitsFromPayload, isFriendly } from './payloadUtils.js'
 import { getApp } from './appUtils.js'
 import { Reaction, addPRLabel, addReaction, getAuthToken, getBackportRequestsFromPR, getCommitsForPR, isAllowedBackportAuthorAssociation, isAllowedForcedBackportAuthorAssociation, removePRLabel } from './githubUtils.js'
 import { setGlobalGitConfig } from './gitUtils.js'
@@ -53,18 +53,18 @@ app.webhooks.on(['pull_request.closed'], async ({ payload }) => {
 
 	// We will ignore duplicate requests to the same branch
 	const processedBranches = new Set<string>()
-	const tasksToProcess: Task[] = []
+	const tasksToProcess: Task[][] = []
 
 	// Process each comment
 	for(const { id, body } of comments) {
 		try {
-			let branch: string
+			let branches: string[]
 			let commits: string[] = []
 		
 			// Extract the commits and branch from the payload
 			try {
 				commits = extractCommitsFromPayload(body)
-				branch = extractBranchFromPayload(body)
+				branches = extractBranchesFromPayload(body)
 			} catch {
 				// Add a confused reaction to the comment to indicate that we failed to understand it (fire-and-forget)
 				addReaction(authOctokit, { owner, repo, commentId: id } as Task, Reaction.CONFUSED).catch(() => {})
@@ -72,20 +72,21 @@ app.webhooks.on(['pull_request.closed'], async ({ payload }) => {
 				continue
 			}
 
-			if (processedBranches.has(branch)) {
-				info(`├ Skipping duplicate backport request to \`${branch}\``)
+			const newBranches = branches.filter(branch => !processedBranches.has(branch))
+			if (newBranches.length === 0) {
+				info(`├ Skipping duplicate backport request to \`${branches.join(', ')}\``)
 				continue
 			}
 
 			const isFullRequest = body.trim().startsWith(COMMAND_PREFIX + TO_SEPARATOR)
 			if (isFullRequest) {
 				commits = await getCommitsForPR(authOctokit, owner, repo, prNumber)
-				info(`├ Full backport request to \`${branch}\` with ${commits.length} commits`)
+				info(`├ Full backport request to \`${newBranches.join(', ')}\` with ${commits.length} commits`)
 			} else {
-				info(`├ Partial backport request to \`${branch}\` with ${commits.length} commits`)
+				info(`├ Partial backport request to \`${newBranches.join(', ')}\` with ${commits.length} commits`)
 			}
 
-			const task = {
+			const tasks = newBranches.map(branch => ({
 				owner,
 				repo,
 				branch,
@@ -96,17 +97,17 @@ app.webhooks.on(['pull_request.closed'], async ({ payload }) => {
 				installationId,
 				author,
 				isFullRequest,
-			} as Task
+			} as Task))
 
-			processedBranches.add(branch)
-			tasksToProcess.push(task)
+			newBranches.forEach(branch => processedBranches.add(branch))
+			tasksToProcess.push(tasks)
 		} catch (e) {
 			error(`├ Failed to handle \`${body}\` request: ${e.message}`)
 		}
 	}
 
 	// Process the tasks
-	const tasks = tasksToProcess.map(task => addToQueue(task))
+	const tasks = tasksToProcess.map((chain) => addChainToQueue(chain))
 	Promise.allSettled(tasks).then(async results => {
 		const hasFailedTasks = results.some(result => result.status === 'rejected')
 
@@ -160,7 +161,7 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 			return
 		}
 
-		let branch: string
+		let branches: string[]
 		let commits: string[]
 
 		const isForcedRequest = body.trim().startsWith(COMMAND_PREFIX + '!')
@@ -183,7 +184,7 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 		// Extract the commits and branch from the payload
 		try {
 			commits = extractCommitsFromPayload(body)
-			branch = extractBranchFromPayload(body)
+			branches = extractBranchesFromPayload(body)
 		} catch {
 			// Add a confused reaction to the comment to indicate that we failed to understand it (fire-and-forget)
 			addReaction(authOctokit, { owner, repo, commentId } as Task, Reaction.CONFUSED).catch(() => {})
@@ -206,11 +207,11 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 			}
 
 			if (isFullRequest) {
-				info(`\nReceived full backport request to \`${branch}\``)
+				info(`\nReceived full backport request to \`${branches.join(', ')}\``)
 				info(`├ Fetching commits from PR ${htmlUrl}...`)
 				commits = await getCommitsForPR(authOctokit, owner, repo, prNumber)
 			} else {
-				info(`\nReceived partial backport request to \`${branch}\``)
+				info(`\nReceived partial backport request to \`${branches.join(', ')}\``)
 			}
 
 			// PR info
@@ -229,7 +230,7 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 			info(`├ Actor: ${actor}`)
 			info(`└ Commits: ${commits.map(commit => commit.slice(0, 8)).join(' ')}\n`)
 
-			const task = {
+			const tasks = branches.map(branch => ({
 				owner,
 				repo,
 				branch,
@@ -240,11 +241,11 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 				installationId,
 				author,
 				isFullRequest
-			} as Task
+			} as Task))
 
 			// Add the backport label to the PR
 			try {
-				await addPRLabel(authOctokit, task, prNumber, LABEL_BACKPORT)
+				await addPRLabel(authOctokit, tasks[0], prNumber, LABEL_BACKPORT)
 			} catch (e) {
 				error(`Failed to set labels on PR: ${e.message}`)
 			}
@@ -252,10 +253,10 @@ app.webhooks.on(['issue_comment.created'], async ({ payload }) => {
 			// If the PR is already merged, we can start the backport right away
 			if (isMerged || isForcedRequest) {
 				try {
-					await addToQueue(task)
+					await addChainToQueue(tasks)
 					// Remove the backport label from the PR on success
 					try {
-						await removePRLabel(authOctokit, task, prNumber, LABEL_BACKPORT)
+						await removePRLabel(authOctokit, tasks[0], prNumber, LABEL_BACKPORT)
 					} catch (e) {
 						error(`\nFailed to remove backport label from PR ${htmlUrl}: ${e.message}`)
 					}

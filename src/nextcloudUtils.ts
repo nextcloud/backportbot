@@ -133,3 +133,7 @@ ${LEARN_MORE}`
 export const getAlreadyOpenCommentBody = (branch: string, prNumber: number) => {
 	return `The backport to \`${branch}\` is already open in #${prNumber}, so I left it as it is. Close it first if you want me to start over.`
 }
+
+export const getChainStoppedCommentBody = (branch: string, reason: string, skipped: string[]) => {
+	return `The backport to \`${branch}\` ${reason}, so I did not backport to ${skipped.map(b => `\`${b}\``).join(', ')}. Request them again once \`${branch}\` is sorted out.`
+}

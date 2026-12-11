@@ -7,7 +7,10 @@ import { debug, error, info, warn } from './logUtils.js'
 import { Reaction, addReaction, getAuthToken, getAvailableLabels, getLabelsFromPR, getAvailableMilestones, requestReviewers, getReviewers, createBackportPullRequest, setPRLabels, setPRMilestone, getChangesFromPR, updatePRBody, commentOnPR, assignToPR, getOpenPullRequestForBranch } from './githubUtils.js'
 import { getAlreadyOpenCommentBody, getBackportBody, getFailureCommentBody, getLabelsForPR, getMilestoneFromBase } from './nextcloudUtils.js'
 
-export async function backport(task: Task): Promise<void> {
+/**
+ * @returns false if the backport was opened with conflicts
+ */
+export async function backport(task: Task): Promise<boolean> {
 	const token = await getAuthToken(task.installationId)
 	const octokit = new Octokit({ auth: token })
 
@@ -25,7 +28,7 @@ export async function backport(task: Task): Promise<void> {
 			info(task, `Backport already open in #${openPullRequest.number}, leaving ${backportBranch} as it is`)
 			addReaction(octokit, task, Reaction.EYES).catch(err => error(task, `Failed to add reaction to PR: ${err.message}`))
 			await commentOnPR(octokit, task, getAlreadyOpenCommentBody(task.branch, openPullRequest.number))
-			return
+			return true
 		}
 
 		// Add a reaction to the comment to indicate that we're processing it (fire-and-forget)
@@ -165,6 +168,7 @@ export async function backport(task: Task): Promise<void> {
 
 		// Success! We're done here
 		addReaction(octokit, task, Reaction.HOORAY).catch(err => error(task, `Failed to add reaction to PR: ${err.message}`))
+		return conflicts !== CherryPickResult.CONFLICTS
 	} catch (e) {
 		// Add a thumbs down reaction to the comment to indicate that we failed (fire-and-forget)
 		addReaction(octokit, task, Reaction.THUMBS_DOWN).catch(err => error(task, `Failed to add reaction to PR: ${err.message}`))

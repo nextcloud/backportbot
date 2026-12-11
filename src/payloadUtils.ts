@@ -21,7 +21,7 @@ export const extractCommitsFromPayload = (payload: string): string[] => {
 	}
 }
 
-export const extractBranchFromPayload = (payload: string): string => {
+export const extractBranchesFromPayload = (payload: string): string[] => {
 	const firstLine = payload.split('\n')[0]
 
 	// Split the first line by the TO_SEPARATOR
@@ -34,7 +34,17 @@ export const extractBranchFromPayload = (payload: string): string => {
 	if (!BRANCH_REGEX.test(branch)) {
 		throw new Error(`Branch name \`${branch}\` is invalid`)
 	}
-	return branch
+
+	// Expand `stable35-28` into `stable35`, `stable34`, …, `stable28`
+	const range = branch.match(/^stable(\d+)-(\d+)$/i)
+	if (!range) {
+		return [branch]
+	}
+	const [from, to] = [Number(range[1]), Number(range[2])]
+	if (from <= to) {
+		throw new Error(`Branch range \`${branch}\` must go from the highest to the lowest version`)
+	}
+	return Array.from({ length: from - to + 1 }, (_, i) => `stable${from - i}`)
 }
 
 export const isFriendly = (payload: string): boolean => {
